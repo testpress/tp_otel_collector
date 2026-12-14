@@ -1,5 +1,6 @@
 """Contract tests for the tp_otel_collector bundle."""
 
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -181,9 +182,14 @@ def test_gunicorn_fragment_preserves_statsd_mapping_and_labels():
     assert pipeline["exporters"] == ["prometheusremotewrite/gunicorn"]
 
 
-def test_bootstrap_script_syntax_and_default_repo():
-    script = ROOT / "bootstrap.sh"
+def test_install_script_syntax_and_default_repo():
+    script = ROOT / "install.sh"
+    assert not (ROOT / "bootstrap.sh").exists()
+    assert os.access(script, os.X_OK)
     res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
+    help_res = subprocess.run([str(script), "--help"], capture_output=True, text=True)
+    assert help_res.returncode == 0, help_res.stderr
+    assert "Usage: install.sh " in help_res.stdout
     text = script.read_text()
     assert 'DEFAULT_REPO="git@github.com:testpress/tp_otel_collector.git"' in text

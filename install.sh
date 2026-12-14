@@ -16,7 +16,7 @@ DEFAULT_LOG_MAX_FILE="3"
 
 usage() {
   cat <<'EOF'
-Usage: bootstrap.sh (--release REF | --bundle-dir PATH) --env-file PATH [options]
+Usage: install.sh (--release REF | --bundle-dir PATH) --env-file PATH [options]
 
 Install or update the shared OpenTelemetry Collector container on a Docker host.
 Validates the exact selected configuration and settings file with the pinned

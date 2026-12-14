@@ -9,9 +9,9 @@ Applications instrumented with `tp_trace` send telemetry to the Collector over O
 Download or check out the Collector release you want to install. From that release checkout:
 
 ```bash
-cp collector/collector.env.example collector.env
+cp collector.env.example collector.env
 # Edit collector.env with the Tempo and Prometheus endpoints for this host.
-./collector/bootstrap.sh --bundle-dir ./collector --env-file ./collector.env
+./install.sh --bundle-dir . --env-file ./collector.env
 ```
 
 The installer validates the selected config with the pinned image before replacing a running Collector. Keep credentials in the host-owned settings file.
@@ -27,8 +27,8 @@ export TP_TRACE_ENDPOINT=http://127.0.0.1:4318
 Add `--enable-gunicorn` to the install command to load the optional StatsD pipeline:
 
 ```bash
-./collector/bootstrap.sh \
-  --bundle-dir ./collector \
+./install.sh \
+  --bundle-dir . \
   --env-file ./collector.env \
   --enable-gunicorn
 ```
@@ -37,9 +37,9 @@ Set `OTEL_COLLECTOR_PROJECT_NAME` and `OTEL_COLLECTOR_CLUSTER_NAME` in `collecto
 
 ## Install with Ansible
 
-In your existing Ansible role, pin a `tp_otel_collector` release and fetch it on the Ansible runner. Copy `collector/base.yaml` to the host, pass host settings from inventory, and run the image from `collector/release.yaml`.
+In your existing Ansible role, pin a `tp_otel_collector` release and fetch it on the Ansible runner. Copy `base.yaml` to the host, pass host settings from inventory, and run the image from `release.yaml`.
 
-For Gunicorn hosts, also load `collector/integrations/gunicorn.yaml`. Validate the selected config before replacing the running Collector.
+For Gunicorn hosts, also load `integrations/gunicorn.yaml`. Validate the selected config before replacing the running Collector.
 
 In Testpress, use the existing `otel-collector` role and keep `gunicorn_statsd_host` as the opt-in. To roll back, restore the previous release pin and redeploy.
 
@@ -49,7 +49,7 @@ In Testpress, use the existing `otel-collector` role and keep `gunicorn_statsd_h
 | --- | --- |
 | Local development | The local Compose stack in [testpress/observability](https://github.com/testpress/observability) selects the Collector release. |
 | Testpress servers | Testpress Ansible selects the release and supplies endpoints, host settings, and optional integrations from inventory. |
-| Standalone Docker host | The operator selects a release and runs `bootstrap.sh`. |
+| Standalone Docker host | The operator selects a release and runs `install.sh`. |
 
 Tempo, Prometheus, Grafana, and their deployment configuration live in [testpress/observability](https://github.com/testpress/observability).
 
@@ -61,4 +61,4 @@ If an SDK change affects a field used by the Collector, release Collector suppor
 
 ## Release a Collector update
 
-Update the image pin in `collector/release.yaml` alongside any config changes it requires. Validate the base config with the pinned image, repeat with Gunicorn enabled, and verify traces and metrics reach storage before tagging a release.
+Update the image pin in `release.yaml` alongside any config changes it requires. Validate the base config with the pinned image, repeat with Gunicorn enabled, and verify traces and metrics reach storage before tagging a release.
