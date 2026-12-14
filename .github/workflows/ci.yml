@@ -1,0 +1,42 @@
+name: Validate Collector Bundle
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: python -m pip install pytest pyyaml
+
+      - name: Check bootstrap.sh syntax
+        run: bash -n bootstrap.sh
+
+      - name: Run bundle contract tests
+        run: pytest tests/
+
+      - name: Validate base and Gunicorn configs with pinned Collector image
+        run: |
+          IMAGE="$(sed -n '/^[[:space:]]*#/d; s/^[[:space:]]*image:[[:space:]]*//p' release.yaml | head -n 1 | xargs)"
+          docker run --rm \
+            -v "$PWD/base.yaml:/etc/otel-collector/base.yaml:ro" \
+            "$IMAGE" validate --config=/etc/otel-collector/base.yaml
+
+          docker run --rm \
+            -e OTEL_COLLECTOR_CLUSTER_NAME=validate \
+            -e OTEL_COLLECTOR_PROJECT_NAME=validate \
+            -v "$PWD/base.yaml:/etc/otel-collector/base.yaml:ro" \
+            -v "$PWD/integrations/gunicorn.yaml:/etc/otel-collector/integrations/gunicorn.yaml:ro" \
+            "$IMAGE" validate --config=/etc/otel-collector/base.yaml --config=/etc/otel-collector/integrations/gunicorn.yaml

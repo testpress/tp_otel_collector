@@ -1,0 +1,189 @@
+"""Contract tests for the tp_otel_collector bundle."""
+
+from pathlib import Path
+import re
+import subprocess
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_yaml_with_env_defaults(path: Path) -> dict:
+    text = path.read_text()
+    expanded = re.sub(
+        r"\$\{env:([A-Z0-9_]+)(?::-([^}]*))?\}",
+        lambda m: m.group(2) if m.group(2) is not None else "test-required",
+        text,
+    )
+    return yaml.safe_load(expanded)
+
+
+def test_release_manifest_pins_contrib_image_and_base_mount():
+    release = yaml.safe_load((ROOT / "release.yaml").read_text())
+    svc = release["services"]["otel-collector"]
+    image = svc["image"]
+    assert image.startswith("otel/opentelemetry-collector-contrib:")
+    assert not image.endswith(":latest")
+    assert svc["command"] == ["--config=/etc/otel-collector/base.yaml"]
+    assert "./base.yaml:/etc/otel-collector/base.yaml:ro" in svc["volumes"]
+
+
+def test_base_spanmetrics_pipeline_filters_and_redaction():
+    cfg = _load_yaml_with_env_defaults(ROOT / "base.yaml")
+    pipelines = cfg["service"]["pipelines"]
+
+    metrics = pipelines["traces/spanmetrics"]
+    assert metrics["receivers"] == ["otlp"]
+    assert metrics["exporters"] == ["routing/spanmetrics"]
+    assert metrics["processors"] == [
+        "memory_limiter",
+        "resource/drop_metric_institute",
+        "filter/spanmetrics_drop_internal",
+    ]
+
+    assert pipelines["traces/spanmetrics_sql"]["receivers"] == ["routing/spanmetrics"]
+    assert pipelines["traces/spanmetrics_sql"]["exporters"] == ["spanmetrics"]
+    assert pipelines["traces/spanmetrics_sql"]["processors"] == [
+        "transform/sql_add_probe",
+        "redaction/sql",
+        "transform/sql_check_probe",
+        "resource/drop_ephemeral",
+        "transform/spanmetrics_route",
+        "transform/spanmetrics_sanitize",
+        "batch",
+    ]
+
+    assert pipelines["traces/spanmetrics_non_sql"]["receivers"] == ["routing/spanmetrics"]
+    assert pipelines["traces/spanmetrics_non_sql"]["exporters"] == ["spanmetrics"]
+    assert pipelines["traces/spanmetrics_non_sql"]["processors"] == [
+        "resource/drop_ephemeral",
+        "transform/spanmetrics_route",
+        "transform/spanmetrics_sanitize",
+        "batch",
+    ]
+
+    routing = cfg["connectors"]["routing/spanmetrics"]
+    assert routing["default_pipelines"] == ["traces/spanmetrics_non_sql"]
+    assert routing["table"][0]["pipelines"] == ["traces/spanmetrics_sql"]
+    route_condition = routing["table"][0]["condition"]
+    for key in ("db.query.text", "db.query", "db.statement", "db.statement.full", "db.statement.fingerprint"):
+        assert f'span.attributes["{key}"] != nil' in route_condition
+    assert '(scope.name == "tp_trace.postgres" and span.name == "db.query")' in route_condition
+
+    assert pipelines["traces"]["processors"] == [
+        "memory_limiter",
+        "filter/drop_unsampled",
+        "transform/sql_add_probe",
+        "redaction/sql",
+        "transform/sql_check_probe",
+        "resource/drop_ephemeral",
+        "batch",
+    ]
+    assert pipelines["traces"]["exporters"] == ["otlp/tempo"]
+
+    assert cfg["processors"]["transform/sql_add_probe"]["error_mode"] == "propagate"
+    assert cfg["processors"]["transform/sql_check_probe"]["error_mode"] == "propagate"
+    assert cfg["processors"]["redaction/sql"]["db_sanitizer"]["sql"]["enabled"] is True
+    assert "db.query.text" in cfg["processors"]["redaction/sql"]["db_sanitizer"]["sql"]["attributes"]
+    assert "tail_sampling" not in cfg["processors"]
+
+    assert cfg["processors"]["filter/drop_unsampled"]["trace_conditions"] == [
+        'span.attributes["tp_trace.sampled"] == nil or not IsBool(span.attributes["tp_trace.sampled"]) or span.attributes["tp_trace.sampled"] != true',
+    ]
+    assert cfg["processors"]["filter/spanmetrics_drop_internal"]["trace_conditions"] == [
+        "span.kind == SPAN_KIND_INTERNAL",
+    ]
+
+    connector = cfg["connectors"]["spanmetrics"]
+    assert connector["namespace"] == "apm"
+    assert connector["aggregation_temporality"] == "AGGREGATION_TEMPORALITY_CUMULATIVE"
+    assert connector["histogram"]["unit"] == "ms"
+    assert connector["histogram"]["explicit"]["buckets"] == [
+        "5ms", "25ms", "100ms", "250ms", "500ms", "1s", "2.5s", "5s",
+    ]
+    assert connector["metrics_expiration"] == connector["series_expiration"] == "5m"
+    assert connector["aggregation_cardinality_limit"] == 5000
+    assert "span.name" in connector["exclude_dimensions"]
+    dim_names = [d["name"] for d in connector["dimensions"]]
+    assert dim_names == [
+        "http.method",
+        "http.status_code",
+        "http.route",
+        "db.system",
+        "db.operation",
+        "db.instance",
+        "db.connection.pool",
+        "error",
+        "normalized.service",
+        "normalized.operation",
+    ]
+    assert "institute" not in dim_names
+
+
+def test_base_metrics_pipeline_preserves_worker_streams_and_drops_institute():
+    cfg = _load_yaml_with_env_defaults(ROOT / "base.yaml")
+    pipelines = cfg["service"]["pipelines"]
+
+    assert "resource/drop_metric_institute" not in pipelines["traces"]["processors"]
+    assert "resource/drop_metric_institute" in pipelines["metrics"]["processors"]
+
+    processors = pipelines["metrics"]["processors"]
+    assert processors.index("memory_limiter") < processors.index("deltatocumulative") < processors.index("batch")
+    assert cfg["processors"]["deltatocumulative"] == {"max_stale": "5m", "max_streams": 50000}
+    assert not any(name.startswith("transform/") for name in processors)
+
+    dropped_keys = [attr["key"] for attr in cfg["processors"]["resource/drop_ephemeral"]["attributes"]]
+    for sdk_key in ("service.instance.id", "process.pid", "worker_id", "telemetry.sdk.version", "telemetry.sdk.language", "telemetry.sdk.name"):
+        assert sdk_key in dropped_keys
+
+    for name in ("prometheusremotewrite", "prometheusremotewrite/internal"):
+        assert cfg["exporters"][name]["remote_write_queue"] == {
+            "enabled": True,
+            "queue_size": 1000,
+            "num_consumers": 1,
+        }
+
+
+def test_gunicorn_fragment_preserves_statsd_mapping_and_labels():
+    raw_text = (ROOT / "integrations/gunicorn.yaml").read_text()
+    assert "${env:OTEL_COLLECTOR_CLUSTER_NAME}" in raw_text
+    assert "${env:OTEL_COLLECTOR_PROJECT_NAME}" in raw_text
+
+    cfg = _load_yaml_with_env_defaults(ROOT / "integrations/gunicorn.yaml")
+    statsd = cfg["receivers"]["statsd/gunicorn"]
+    assert statsd["aggregation_interval"] == "5s"
+    assert statsd["is_monotonic_counter"] is True
+    assert statsd["timer_histogram_mapping"] == [
+        {
+            "statsd_type": "timing",
+            "observer_type": "histogram",
+            "histogram": {"max_size": 50},
+        }
+    ]
+
+    attrs = cfg["processors"]["resource/gunicorn_labels"]["attributes"]
+    assert {a["key"] for a in attrs} == {"cluster_name", "project_name"}
+
+    exporter = cfg["exporters"]["prometheusremotewrite/gunicorn"]
+    assert exporter["resource_to_telemetry_conversion"] == {"enabled": True}
+    assert exporter["external_labels"]["job"] == "gunicorn"
+
+    pipeline = cfg["service"]["pipelines"]["metrics/gunicorn"]
+    assert pipeline["receivers"] == ["statsd/gunicorn"]
+    assert pipeline["processors"] == [
+        "memory_limiter",
+        "resource/drop_ephemeral",
+        "resource/gunicorn_labels",
+        "deltatocumulative/gunicorn",
+        "batch",
+    ]
+    assert pipeline["exporters"] == ["prometheusremotewrite/gunicorn"]
+
+
+def test_bootstrap_script_syntax_and_default_repo():
+    script = ROOT / "bootstrap.sh"
+    res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    text = script.read_text()
+    assert 'DEFAULT_REPO="git@github.com:testpress/tp_otel_collector.git"' in text

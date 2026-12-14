@@ -1,0 +1,11 @@
+# Python / test caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+
+# Host-specific settings / secrets
+*.env
+!collector.env.example

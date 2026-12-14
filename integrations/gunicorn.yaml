@@ -1,0 +1,56 @@
+# Managed by tp_otel_collector. Make changes in the repository, not on the server.
+# https://github.com/testpress/tp_otel_collector
+# Optional Gunicorn StatsD integration fragment. Load after base.yaml
+# with a second --config=/etc/otel-collector/integrations/gunicorn.yaml argument.
+#
+# Required environment settings when enabled:
+#   OTEL_COLLECTOR_CLUSTER_NAME
+#   OTEL_COLLECTOR_PROJECT_NAME
+
+receivers:
+  statsd/gunicorn:
+    endpoint: ${env:OTEL_COLLECTOR_GUNICORN_STATSD_BIND:-127.0.0.1}:${env:OTEL_COLLECTOR_GUNICORN_STATSD_PORT:-8125}
+    aggregation_interval: 5s
+    is_monotonic_counter: true
+    timer_histogram_mapping:
+      - statsd_type: "timing"
+        observer_type: "histogram"
+        histogram:
+          max_size: 50
+
+processors:
+  resource/gunicorn_labels:
+    attributes:
+      - key: cluster_name
+        value: "${env:OTEL_COLLECTOR_CLUSTER_NAME}"
+        action: upsert
+      - key: project_name
+        value: "${env:OTEL_COLLECTOR_PROJECT_NAME}"
+        action: upsert
+
+  deltatocumulative/gunicorn: {}
+
+exporters:
+  prometheusremotewrite/gunicorn:
+    endpoint: ${env:OTEL_COLLECTOR_PROMETHEUS_REMOTE_WRITE_ENDPOINT:-http://prometheus:9090/api/v1/write}
+    timeout: 30s
+    resource_to_telemetry_conversion:
+      enabled: true
+    external_labels:
+      job: "gunicorn"
+      instance: "${env:OTEL_COLLECTOR_INSTANCE:-local-collector}"
+      collector_alias: "${env:OTEL_COLLECTOR_ALIAS:-local}"
+
+service:
+  pipelines:
+    metrics/gunicorn:
+      receivers:
+        - statsd/gunicorn
+      processors:
+        - memory_limiter
+        - resource/drop_ephemeral
+        - resource/gunicorn_labels
+        - deltatocumulative/gunicorn
+        - batch
+      exporters:
+        - prometheusremotewrite/gunicorn
