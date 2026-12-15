@@ -1,64 +1,75 @@
-# Testpress OpenTelemetry Collector
+# tp_otel_collector
 
-`tp_otel_collector` packages the OpenTelemetry Collector configuration used by Testpress. Each release includes the upstream Collector image pin, the base configuration for traces and metrics, and optional integrations such as Gunicorn.
+This repo ships the OpenTelemetry Collector config and pinned image for Testpress. Applications instrumented with `tp_trace` send OTLP telemetry to a running Collector.
 
-Applications instrumented with `tp_trace` send telemetry to the Collector over OTLP. The SDK and Collector have independent releases.
+## Install on a server
 
-## Install on a Docker host
-
-Download or check out the Collector release you want to install. From that release checkout:
+Requires Docker and Git. The repo is public: the raw URL needs no token and `--release` fetches the same tagged bundle over HTTPS. Keep settings in a host-owned env file.
 
 ```bash
-cp collector.env.example collector.env
-# Edit collector.env with the Tempo and Prometheus endpoints for this host.
-./install.sh --bundle-dir . --env-file ./collector.env
+TAG=<RELEASE_TAG>
+BASE_URL="https://raw.githubusercontent.com/testpress/tp_otel_collector/${TAG}"
+
+sudo install -d -m 0755 /etc/otel-collector
+if [ ! -f /etc/otel-collector/collector.env ]; then
+  curl -fsSL "${BASE_URL}/collector.env.example" | sudo tee /etc/otel-collector/collector.env >/dev/null
+  sudo chmod 600 /etc/otel-collector/collector.env
+  # Edit /etc/otel-collector/collector.env (Tempo/Prometheus endpoints etc.)
+fi
+
+curl -fsSL "${BASE_URL}/install.sh" | sudo bash -s -- \
+  --release "$TAG" \
+  --env-file /etc/otel-collector/collector.env
 ```
 
-The installer validates the selected config with the pinned image before replacing a running Collector. Keep credentials in the host-owned settings file.
-
-Point the application at the Collector’s OTLP endpoint. For an application running on the same host with the default listener:
+For an app on the same host:
 
 ```bash
 export TP_TRACE_ENDPOINT=http://127.0.0.1:4318
 ```
 
+Upgrade: rerun with a new `TAG` and the same env file. The installer validates config with the pinned image before replacing the Collector.
+
 ## Enable Gunicorn metrics
 
-Add `--enable-gunicorn` to the install command to load the optional StatsD pipeline:
+Add `--enable-gunicorn` to the install command:
 
 ```bash
-./install.sh \
-  --bundle-dir . \
-  --env-file ./collector.env \
+curl -fsSL "${BASE_URL}/install.sh" | sudo bash -s -- \
+  --release "$TAG" \
+  --env-file /etc/otel-collector/collector.env \
   --enable-gunicorn
 ```
 
-Set `OTEL_COLLECTOR_PROJECT_NAME` and `OTEL_COLLECTOR_CLUSTER_NAME` in `collector.env`. Configure Gunicorn to send StatsD to the Collector’s listener, typically `127.0.0.1:8125` when both run on the same host.
+`--enable-gunicorn` enables the bundled StatsD receiver. Gunicorn must send metrics to it (default: `127.0.0.1:8125` on the same host). Set `OTEL_COLLECTOR_PROJECT_NAME` and `OTEL_COLLECTOR_CLUSTER_NAME` in `/etc/otel-collector/collector.env`.
 
-## Install with Ansible
+## Use Ansible
 
-In your existing Ansible role, pin a `tp_otel_collector` release and fetch it on the Ansible runner. Copy `base.yaml` to the host, pass host settings from inventory, and run the image from `release.yaml`.
+For a project that already uses Ansible, add the role dependency:
 
-For Gunicorn hosts, also load `integrations/gunicorn.yaml`. Validate the selected config before replacing the running Collector.
+```yaml
+# requirements.yml
+roles:
+  - name: tp_otel_collector
+    src: https://github.com/testpress/tp_otel_collector.git
+    scm: git
+    version: <RELEASE_TAG>
+```
 
-In Testpress, use the existing `otel-collector` role and keep `gunicorn_statsd_host` as the opt-in. To roll back, restore the previous release pin and redeploy.
+```bash
+ansible-galaxy role install -r requirements.yml -p roles
+```
 
-## Use the Collector with Testpress
+Minimal role invocation:
 
-| Environment | Where the release is selected |
-| --- | --- |
-| Local development | The local Compose stack in [testpress/observability](https://github.com/testpress/observability) selects the Collector release. |
-| Testpress servers | Testpress Ansible selects the release and supplies endpoints, host settings, and optional integrations from inventory. |
-| Standalone Docker host | The operator selects a release and runs `install.sh`. |
+```yaml
+- hosts: collectors
+  become: true
+  roles:
+    - role: tp_otel_collector
+      vars:
+        otel_collector_tempo_endpoint: "tempo.internal:4317"
+        otel_collector_prometheus_remote_write_endpoint: "http://prometheus.internal:9090/api/v1/write"
+```
 
-Tempo, Prometheus, Grafana, and their deployment configuration live in [testpress/observability](https://github.com/testpress/observability).
-
-## Maintain SDK compatibility
-
-[`tp_trace`](https://github.com/testpress/tp_trace) owns the telemetry it emits. This repo owns how the Collector processes it, including SQL redaction, trace filtering, and span-derived metrics. Use representative SDK payloads to verify what reaches Tempo and Prometheus.
-
-If an SDK change affects a field used by the Collector, release Collector support for both forms first. Then roll out the SDK change. Keep the old form supported while older SDKs are deployed.
-
-## Release a Collector update
-
-Update the image pin in `release.yaml` alongside any config changes it requires. Validate the base config with the pinned image, repeat with Gunicorn enabled, and verify traces and metrics reach storage before tagging a release.
+See [docs/ansible.md](docs/ansible.md) for inventory variables, check mode, validation, and rollback. Config/image pin live in `ansible/roles/tp_otel_collector/files/`; root paths link there.

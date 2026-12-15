@@ -1,0 +1,74 @@
+---
+- name: Validate required variables
+  ansible.builtin.assert:
+    that:
+      - otel_collector_tempo_endpoint is defined
+      - otel_collector_tempo_endpoint | length > 0
+      - otel_collector_prometheus_remote_write_endpoint is defined
+      - otel_collector_prometheus_remote_write_endpoint | length > 0
+      - otel_collector_config_dir is defined
+      - otel_collector_config_dir | length > 0
+      - otel_collector_env_file is defined
+      - otel_collector_env_file | length > 0
+      - otel_collector_container_name is defined
+      - otel_collector_container_name | length > 0
+      - otel_collector_network_mode is defined
+      - otel_collector_network_mode | length > 0
+      - otel_collector_internal_metrics_port is defined
+      - not (otel_collector_gunicorn_enabled | bool) or (otel_collector_cluster_name | length > 0)
+      - not (otel_collector_gunicorn_enabled | bool) or (otel_collector_project_name | length > 0)
+    fail_msg: >-
+      OpenTelemetry Collector role inputs are incomplete. Set Tempo/Prometheus endpoints,
+      required runtime paths, and (when otel_collector_gunicorn_enabled=true) cluster/project labels.
+
+- name: Check bundled files
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/{{ item }}"
+  loop:
+    - release.yaml
+    - base.yaml
+    - integrations/gunicorn.yaml
+    - install.sh
+  register: otel_collector_role_bundle_files
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Assert bundled files
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+    fail_msg: "Missing required bundled file '{{ item.item }}' in the otel_collector role/release."
+  loop: "{{ otel_collector_role_bundle_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Read release manifest
+  ansible.builtin.slurp:
+    src: "{{ role_path }}/files/release.yaml"
+  register: otel_collector_release_manifest_raw
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Extract pinned image
+  ansible.builtin.set_fact:
+    otel_collector_release_image: >-
+      {{
+        ((otel_collector_release_manifest_raw.content | b64decode | from_yaml)
+        .get('services', {}).get('otel-collector', {}).get('image', '')) | trim
+      }}
+  run_once: true
+
+- name: Validate pinned image
+  ansible.builtin.assert:
+    that:
+      - otel_collector_release_image | length > 0
+      - otel_collector_release_image is not search(':latest$')
+      - otel_collector_release_image is not search('\\s')
+    fail_msg: "Invalid Collector image '{{ otel_collector_release_image }}' in role release.yaml."
+  run_once: true

@@ -5,7 +5,7 @@
 
 set -euo pipefail
 
-DEFAULT_REPO="git@github.com:testpress/tp_otel_collector.git"
+DEFAULT_REPO="https://github.com/testpress/tp_otel_collector.git"
 DEFAULT_INSTALL_DIR="/etc/otel-collector"
 DEFAULT_CONTAINER_NAME="tp-otel-collector"
 DEFAULT_NETWORK="host"
@@ -16,22 +16,25 @@ DEFAULT_LOG_MAX_FILE="3"
 
 usage() {
   cat <<'EOF'
-Usage: install.sh (--release REF | --bundle-dir PATH) --env-file PATH [options]
+Usage:
+  install.sh --env-file PATH [options]
+  install.sh --release REF --env-file PATH [options]
+  curl .../install.sh | bash -s -- --release REF --env-file PATH [options]
 
 Install or update the shared OpenTelemetry Collector container on a Docker host.
 Validates the exact selected configuration and settings file with the pinned
 Collector image before modifying installed files or replacing the running container.
 If replacement startup fails, restores the previous config files and container.
 
-Source options (specify exactly one):
-  --release REF            Pinned Git commit SHA or tag to fetch from the repo
-  --bundle-dir PATH        Pre-downloaded bundle directory (no Git required)
+Source options:
+  (default)                Use bundle files from this release checkout (resolved
+                           relative to install.sh, not the caller's working dir)
+  --release REF            Pinned tag or commit to fetch (required via stdin)
   --repo URL               Git repository URL for --release
-                           (default: git@github.com:testpress/tp_otel_collector.git)
+                           (default: https://github.com/testpress/tp_otel_collector.git)
 
 Required settings:
-  --env-file PATH          Host-owned env/settings file passed via docker --env-file
-                           (kept outside the managed bundle files)
+  --env-file PATH          Host-owned env file passed to docker --env-file
 
 Integration and runtime options:
   --enable-gunicorn        Enable integrations/gunicorn.yaml (omit to disable)
@@ -110,7 +113,6 @@ sort_words() {
 }
 
 release_ref=""
-bundle_dir=""
 repo_url="$DEFAULT_REPO"
 env_file=""
 gunicorn_enabled="false"
@@ -127,11 +129,6 @@ while [[ $# -gt 0 ]]; do
     --release)
       [[ $# -ge 2 ]] || die "--release requires a value"
       release_ref="$2"
-      shift 2
-      ;;
-    --bundle-dir)
-      [[ $# -ge 2 ]] || die "--bundle-dir requires a value"
-      bundle_dir="$2"
       shift 2
       ;;
     --repo)
@@ -193,13 +190,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$release_ref" && -n "$bundle_dir" ]]; then
-  die "Specify either --release or --bundle-dir, not both"
+if [[ -n "$release_ref" && "$release_ref" == -* ]]; then
+  die "--release requires a non-option value"
 fi
-if [[ -z "$release_ref" && -z "$bundle_dir" ]]; then
-  die "Must specify either --release REF or --bundle-dir PATH"
+if [[ -z "$env_file" ]]; then
+  die "Must specify --env-file PATH (see --help)"
 fi
-[[ -n "$env_file" ]] || die "Must specify --env-file PATH"
 
 env_file="$(abs_existing_file "$env_file")"
 install_dir="$(abs_target_dir "$install_dir")"
@@ -293,13 +289,13 @@ trap on_exit EXIT
 
 src_bundle=""
 if [[ -n "$release_ref" ]]; then
-  command -v git >/dev/null 2>&1 || die "git CLI is required when using --release (use --bundle-dir on hosts without git)"
+  command -v git >/dev/null 2>&1 || die "git CLI is required when using --release"
   git_tmp="$tmp_dir/repo"
   log "Fetching collector bundle at ref '$release_ref' from '$repo_url'..."
   git init -q "$git_tmp"
   git -C "$git_tmp" remote add origin "$repo_url"
   GIT_TERMINAL_PROMPT=0 git -C "$git_tmp" fetch -q --depth 1 origin "$release_ref" \
-    || die "Failed to fetch ref '$release_ref' from '$repo_url'. Check SSH/Git credentials or use --bundle-dir."
+    || die "Failed to fetch ref '$release_ref' from '$repo_url'. Check network access or use a release checkout."
   GIT_TERMINAL_PROMPT=0 git -C "$git_tmp" checkout -q FETCH_HEAD
   if [[ -f "$git_tmp/base.yaml" && -f "$git_tmp/release.yaml" ]]; then
     src_bundle="$git_tmp"
@@ -309,13 +305,18 @@ if [[ -n "$release_ref" ]]; then
     die "Ref '$release_ref' does not contain base.yaml and release.yaml"
   fi
 else
-  bundle_dir="$(abs_existing_dir "$bundle_dir")"
-  if [[ -f "$bundle_dir/base.yaml" && -f "$bundle_dir/release.yaml" ]]; then
-    src_bundle="$bundle_dir"
-  elif [[ -f "$bundle_dir/collector/base.yaml" && -f "$bundle_dir/collector/release.yaml" ]]; then
-    src_bundle="$bundle_dir/collector"
+  # Stdin execution has no stable script path; require --release so the bundle is fetched explicitly.
+  script_path="${BASH_SOURCE[0]:-}"
+  if [[ -z "$script_path" || "$script_path" == "-" || "$script_path" == "bash" || ! -e "$script_path" ]]; then
+    die "install.sh via stdin requires --release REF --env-file PATH. See --help."
+  fi
+  script_dir="$(cd -- "$(dirname -- "$script_path")" && pwd -P)"
+  if [[ -f "$script_dir/base.yaml" && -f "$script_dir/release.yaml" ]]; then
+    src_bundle="$script_dir"
+  elif [[ -f "$script_dir/collector/base.yaml" && -f "$script_dir/collector/release.yaml" ]]; then
+    src_bundle="$script_dir/collector"
   else
-    die "Bundle directory '$bundle_dir' does not contain base.yaml and release.yaml"
+    die "Could not locate base.yaml and release.yaml next to install.sh ($script_dir). Run from a release checkout or pass --release REF."
   fi
 fi
 

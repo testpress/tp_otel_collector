@@ -1,0 +1,12 @@
+# Managed by tp_otel_collector. Make changes in the repository, not on the server.
+# https://github.com/testpress/tp_otel_collector
+# Single release manifest pinning the upstream OpenTelemetry Collector image
+# and base configuration bundle. Update this pin and base/integration YAML together.
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.153.0
+    command:
+      - --config=/etc/otel-collector/base.yaml
+    volumes:
+      - ./base.yaml:/etc/otel-collector/base.yaml:ro

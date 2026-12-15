@@ -1,0 +1,10 @@
+---
+- name: Allow Docker access
+  ansible.builtin.user:
+    name: "{{ item }}"
+    groups: docker
+    append: true
+  loop: "{{ otel_collector_docker_users }}"
+  when:
+    - otel_collector_docker_users | length > 0
+    - not ansible_check_mode

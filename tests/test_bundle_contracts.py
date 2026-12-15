@@ -190,6 +190,55 @@ def test_install_script_syntax_and_default_repo():
     assert res.returncode == 0, res.stderr
     help_res = subprocess.run([str(script), "--help"], capture_output=True, text=True)
     assert help_res.returncode == 0, help_res.stderr
-    assert "Usage: install.sh " in help_res.stdout
+    assert "Usage:" in help_res.stdout and "install.sh" in help_res.stdout
     text = script.read_text()
-    assert 'DEFAULT_REPO="git@github.com:testpress/tp_otel_collector.git"' in text
+    assert 'DEFAULT_REPO="https://github.com/testpress/tp_otel_collector.git"' in text
+    assert "default: https://github.com/testpress/tp_otel_collector.git" in help_res.stdout
+
+
+def test_ansible_role_uses_bundled_release_files():
+    role = ROOT / "ansible" / "roles" / "tp_otel_collector"
+    for rel in [
+        "defaults/main.yml",
+        "meta/main.yml",
+        "tasks/main.yml",
+        "tasks/validate.yml",
+        "tasks/install.yml",
+        "tasks/configure.yml",
+        "tasks/verify.yml",
+        "templates/collector.env.j2",
+    ]:
+        assert (role / rel).is_file(), rel
+
+    # Config/image pin have one canonical copy; root paths link there.
+    for name in ["base.yaml", "release.yaml", "integrations/gunicorn.yaml"]:
+        canon = role / "files" / name
+        assert canon.exists(), canon
+    assert (ROOT / "base.yaml").resolve() == (role / "files" / "base.yaml").resolve()
+    assert (ROOT / "release.yaml").resolve() == (role / "files" / "release.yaml").resolve()
+    # The installer is copied so raw URLs work.
+    assert (role / "files" / "install.sh").is_file()
+    assert (ROOT / "install.sh").read_bytes() == (role / "files" / "install.sh").read_bytes()
+
+    defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+    assert defaults["otel_collector_gunicorn_enabled"] is False
+    assert defaults["otel_collector_config_dir"] == "/etc/otel-collector"
+    assert defaults["otel_collector_env_file"] == "{{ otel_collector_config_dir }}/collector.env"
+    # No fetch vars: the role uses its bundled files.
+    assert "otel_collector_bundle_repo" not in defaults
+    assert "otel_collector_bundle_ref" not in defaults
+
+    configure = (role / "tasks/configure.yml").read_text()
+    assert "role_path" in configure
+    assert "git " not in configure
+    assert "install.sh" in configure
+    assert "--bundle-dir" not in configure
+    assert "--enable-gunicorn" in configure
+    assert "collector.env.bak" in configure  # env rollback on failed apply
+    assert "otel_collector_file_owner" in configure
+
+    template = (role / "templates/collector.env.j2").read_text()
+    assert "OTEL_COLLECTOR_TEMPO_ENDPOINT" in template
+    assert "OTEL_COLLECTOR_PROMETHEUS_REMOTE_WRITE_ENDPOINT" in template
+    assert "OTEL_COLLECTOR_CLUSTER_NAME" in template
+    assert "otel_collector_gunicorn_enabled" in template

@@ -24,8 +24,11 @@ jobs:
       - name: Check install.sh syntax
         run: bash -n install.sh
 
+      - name: Check role installer copy is in sync
+        run: diff -q install.sh ansible/roles/tp_otel_collector/files/install.sh
+
       - name: Run bundle contract tests
-        run: pytest tests/
+        run: python -m pytest -q -p no:libtmux -p no:libtmux.pytest_plugin tests/
 
       - name: Validate base and Gunicorn configs with pinned Collector image
         run: |
