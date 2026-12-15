@@ -1,0 +1,22 @@
+---
+- name: Pick metrics probe address
+  ansible.builtin.set_fact:
+    otel_collector_metrics_probe_host: >-
+      {{ '127.0.0.1' if otel_collector_internal_metrics_bind in ['', '0.0.0.0', '127.0.0.1', '::', '::1'] else otel_collector_internal_metrics_bind }}
+  when: not ansible_check_mode
+
+- name: Build metrics probe URL
+  ansible.builtin.set_fact:
+    otel_collector_metrics_probe_url: >-
+      http://{{ ('[' ~ otel_collector_metrics_probe_host ~ ']') if ':' in otel_collector_metrics_probe_host else otel_collector_metrics_probe_host }}:{{ otel_collector_internal_metrics_port }}/metrics
+  when: not ansible_check_mode
+
+- name: Verify Collector metrics endpoint
+  ansible.builtin.uri:
+    url: "{{ otel_collector_metrics_probe_url }}"
+    status_code: 200
+  register: otel_health
+  until: otel_health.status == 200
+  retries: 10
+  delay: 2
+  when: not ansible_check_mode

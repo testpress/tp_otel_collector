@@ -1,0 +1,169 @@
+---
+- name: Ensure config directory exists
+  ansible.builtin.file:
+    path: "{{ otel_collector_config_dir }}"
+    state: directory
+    owner: "{{ otel_collector_file_owner }}"
+    group: "{{ otel_collector_file_group }}"
+    mode: "0755"
+
+- name: Preview config and env changes
+  when: ansible_check_mode
+  block:
+    - name: Preview release.yaml and base.yaml
+      ansible.builtin.copy:
+        src: "{{ role_path }}/files/{{ item }}"
+        dest: "{{ otel_collector_config_dir }}/{{ item }}"
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0644"
+      loop:
+        - release.yaml
+        - base.yaml
+
+    - name: Preview integrations directory
+      ansible.builtin.file:
+        path: "{{ otel_collector_config_dir }}/integrations"
+        state: directory
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0755"
+      when: otel_collector_gunicorn_enabled | bool
+
+    - name: Preview Gunicorn config
+      ansible.builtin.copy:
+        src: "{{ role_path }}/files/integrations/gunicorn.yaml"
+        dest: "{{ otel_collector_config_dir }}/integrations/gunicorn.yaml"
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0644"
+      when: otel_collector_gunicorn_enabled | bool
+
+    - name: Preview Gunicorn config removal
+      ansible.builtin.file:
+        path: "{{ otel_collector_config_dir }}/integrations/gunicorn.yaml"
+        state: absent
+      when: not (otel_collector_gunicorn_enabled | bool)
+
+    - name: Preview env file
+      ansible.builtin.template:
+        src: collector.env.j2
+        dest: "{{ otel_collector_env_file }}"
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0600"
+
+- name: Stage and apply bundle
+  when: not ansible_check_mode
+  block:
+    - name: Create staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: tp-otel-collector-stage-
+      register: otel_collector_host_tmpdir
+
+    - name: Create staged bundle directories
+      ansible.builtin.file:
+        path: "{{ otel_collector_host_tmpdir.path }}/bundle/integrations"
+        state: directory
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0755"
+
+    - name: Copy bundle files
+      ansible.builtin.copy:
+        src: "{{ role_path }}/files/{{ item.src }}"
+        dest: "{{ otel_collector_host_tmpdir.path }}/bundle/{{ item.src }}"
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: "release.yaml", mode: "0644" }
+        - { src: "base.yaml", mode: "0644" }
+        - { src: "integrations/gunicorn.yaml", mode: "0644" }
+        - { src: "install.sh", mode: "0755" }
+
+    - name: Render env file
+      ansible.builtin.template:
+        src: collector.env.j2
+        dest: "{{ otel_collector_host_tmpdir.path }}/collector.env"
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0600"
+
+    - name: Check existing env file
+      ansible.builtin.stat:
+        path: "{{ otel_collector_env_file }}"
+      register: otel_collector_existing_env
+
+    - name: Back up env file
+      ansible.builtin.copy:
+        src: "{{ otel_collector_env_file }}"
+        dest: "{{ otel_collector_host_tmpdir.path }}/collector.env.bak"
+        remote_src: true
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0600"
+      when: otel_collector_existing_env.stat.exists
+
+    - name: Install env file
+      ansible.builtin.copy:
+        src: "{{ otel_collector_host_tmpdir.path }}/collector.env"
+        dest: "{{ otel_collector_env_file }}"
+        remote_src: true
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0600"
+
+    - name: Apply bundle
+      ansible.builtin.command:
+        argv: >-
+          {{
+            [
+              'bash',
+              otel_collector_host_tmpdir.path ~ '/bundle/install.sh',
+              '--env-file', otel_collector_env_file,
+              '--install-dir', otel_collector_config_dir,
+              '--container-name', otel_collector_container_name,
+              '--network', otel_collector_network_mode,
+              '--cpus', otel_collector_container_cpu_limit | string,
+              '--memory', otel_collector_container_memory_limit | string,
+              '--log-max-size', otel_collector_log_max_size | string,
+              '--log-max-file', otel_collector_log_max_file | string,
+            ]
+            + (['--enable-gunicorn'] if (otel_collector_gunicorn_enabled | bool) else [])
+          }}
+      register: otel_collector_install_result
+      changed_when: "'is already up to date; no changes required.' not in otel_collector_install_result.stdout"
+  rescue:
+    - name: Restore previous env file
+      ansible.builtin.copy:
+        src: "{{ otel_collector_host_tmpdir.path }}/collector.env.bak"
+        dest: "{{ otel_collector_env_file }}"
+        remote_src: true
+        owner: "{{ otel_collector_file_owner }}"
+        group: "{{ otel_collector_file_group }}"
+        mode: "0600"
+      when:
+        - otel_collector_host_tmpdir is defined
+        - otel_collector_existing_env is defined
+        - otel_collector_existing_env.stat.exists | default(false)
+
+    - name: Remove new env file
+      ansible.builtin.file:
+        path: "{{ otel_collector_env_file }}"
+        state: absent
+      when:
+        - otel_collector_host_tmpdir is defined
+        - otel_collector_existing_env is defined
+        - not (otel_collector_existing_env.stat.exists | default(false))
+
+    - name: Fail after rollback
+      ansible.builtin.fail:
+        msg: "Collector apply failed. Host env changes were rolled back; check the host for container/config state."
+  always:
+    - name: Remove staging directory
+      ansible.builtin.file:
+        path: "{{ otel_collector_host_tmpdir.path }}"
+        state: absent
+      when: otel_collector_host_tmpdir is defined and otel_collector_host_tmpdir.path is defined
