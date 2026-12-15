@@ -250,7 +250,7 @@ processors:
             where Index(span.cache["operation_upper"], "VALUES") >= 0
           - replace_pattern(span.attributes["normalized.operation"], "(?s)^(.{256}).+$", "$$1") where Len(span.attributes["normalized.operation"]) > 256
           - >-
-            set(span.name, Concat(["🟢 ", span.attributes["normalized.operation"]], ""))
+            set(span.name, span.attributes["normalized.operation"])
             where span.attributes["normalized.operation"] != "db.query"
       - context: span
         statements:
