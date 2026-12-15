@@ -2,4 +2,4 @@ roles:
   - name: tp_otel_collector
     src: https://github.com/testpress/tp_otel_collector.git
     scm: git
-    version: <RELEASE_TAG>
+    version: v0.2.0

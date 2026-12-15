@@ -4,20 +4,36 @@ This repo ships the OpenTelemetry Collector config and pinned image for Testpres
 
 ## Install on a server
 
-Requires Docker and Git. The repo is public: the raw URL needs no token and `--release` fetches the same tagged bundle over HTTPS. Keep settings in a host-owned env file.
+Requires Docker and Git. The repo is public, so HTTPS needs no token. Use one tag for the installer and bundle.
+
+Download the installer for the pinned release:
 
 ```bash
-TAG=<RELEASE_TAG>
+TAG="v0.2.0"
 BASE_URL="https://raw.githubusercontent.com/testpress/tp_otel_collector/${TAG}"
 
 sudo install -d -m 0755 /etc/otel-collector
-if [ ! -f /etc/otel-collector/collector.env ]; then
-  curl -fsSL "${BASE_URL}/collector.env.example" | sudo tee /etc/otel-collector/collector.env >/dev/null
-  sudo chmod 600 /etc/otel-collector/collector.env
-  # Edit /etc/otel-collector/collector.env (Tempo/Prometheus endpoints etc.)
-fi
+curl -fsSL "${BASE_URL}/install.sh" -o /tmp/tp-otel-collector-install.sh
+chmod +x /tmp/tp-otel-collector-install.sh
+```
 
-curl -fsSL "${BASE_URL}/install.sh" | sudo bash -s -- \
+Create the host-owned env file once, then replace the example backend addresses before installing:
+
+```bash
+if [ ! -f /etc/otel-collector/collector.env ]; then
+  sudo curl -fsSL "${BASE_URL}/collector.env.example" -o /etc/otel-collector/collector.env
+  sudo chmod 600 /etc/otel-collector/collector.env
+fi
+# Edit /etc/otel-collector/collector.env now. Set:
+#   OTEL_COLLECTOR_TEMPO_ENDPOINT
+#   OTEL_COLLECTOR_PROMETHEUS_REMOTE_WRITE_ENDPOINT
+# to real hosts before continuing.
+```
+
+Install or upgrade:
+
+```bash
+sudo /tmp/tp-otel-collector-install.sh \
   --release "$TAG" \
   --env-file /etc/otel-collector/collector.env
 ```
@@ -28,20 +44,20 @@ For an app on the same host:
 export TP_TRACE_ENDPOINT=http://127.0.0.1:4318
 ```
 
-Upgrade: rerun with a new `TAG` and the same env file. The installer validates config with the pinned image before replacing the Collector.
+To upgrade, change `TAG` and rerun download plus install with the same env file. The installer validates config with the pinned image before replacing the Collector.
 
 ## Enable Gunicorn metrics
 
-Add `--enable-gunicorn` to the install command:
+Set `OTEL_COLLECTOR_PROJECT_NAME` and `OTEL_COLLECTOR_CLUSTER_NAME` in `/etc/otel-collector/collector.env`, then install with `--enable-gunicorn`:
 
 ```bash
-curl -fsSL "${BASE_URL}/install.sh" | sudo bash -s -- \
+sudo /tmp/tp-otel-collector-install.sh \
   --release "$TAG" \
   --env-file /etc/otel-collector/collector.env \
   --enable-gunicorn
 ```
 
-`--enable-gunicorn` enables the bundled StatsD receiver. Gunicorn must send metrics to it (default: `127.0.0.1:8125` on the same host). Set `OTEL_COLLECTOR_PROJECT_NAME` and `OTEL_COLLECTOR_CLUSTER_NAME` in `/etc/otel-collector/collector.env`.
+The flag enables the bundled StatsD receiver. Gunicorn must send metrics to it (default: `127.0.0.1:8125` on the same host).
 
 ## Use Ansible
 
@@ -53,7 +69,7 @@ roles:
   - name: tp_otel_collector
     src: https://github.com/testpress/tp_otel_collector.git
     scm: git
-    version: <RELEASE_TAG>
+    version: v0.2.0
 ```
 
 ```bash

@@ -21,6 +21,16 @@
       OpenTelemetry Collector role inputs are incomplete. Set Tempo/Prometheus endpoints,
       required runtime paths, and (when otel_collector_gunicorn_enabled=true) cluster/project labels.
 
+- name: Validate metrics probe deployment
+  ansible.builtin.assert:
+    that:
+      - otel_collector_network_mode == 'host'
+      - otel_collector_internal_metrics_bind is defined
+      - otel_collector_internal_metrics_bind | length > 0
+    fail_msg: >-
+      The role supports host networking only and needs an internal metrics bind address.
+      install.sh does not publish container ports, so bridge networks cannot be verified.
+
 - name: Check bundled files
   ansible.builtin.stat:
     path: "{{ role_path }}/files/{{ item }}"

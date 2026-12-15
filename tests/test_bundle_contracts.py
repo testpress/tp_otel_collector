@@ -242,3 +242,34 @@ def test_ansible_role_uses_bundled_release_files():
     assert "OTEL_COLLECTOR_PROMETHEUS_REMOTE_WRITE_ENDPOINT" in template
     assert "OTEL_COLLECTOR_CLUSTER_NAME" in template
     assert "otel_collector_gunicorn_enabled" in template
+
+
+def test_role_supports_testpress_ansible_and_probe_bindings():
+    role = ROOT / "ansible" / "roles" / "tp_otel_collector"
+
+    meta = yaml.safe_load((role / "meta/main.yml").read_text())
+    assert meta["galaxy_info"]["min_ansible_version"] == "2.13"
+
+    validate = (role / "tasks/validate.yml").read_text()
+    assert "otel_collector_network_mode == 'host'" in validate
+    assert "otel_collector_internal_metrics_bind" in validate
+
+    verify = (role / "tasks/verify.yml").read_text()
+    assert 'url: "{{ otel_collector_metrics_probe_url }}"' in verify
+    assert "otel_collector_internal_metrics_bind" in verify
+    assert "http://127.0.0.1:{{ otel_collector_internal_metrics_port }}/metrics" not in verify
+
+
+def test_readme_uses_published_tag_and_separate_steps():
+    role = ROOT / "ansible" / "roles" / "tp_otel_collector"
+    requirements = yaml.safe_load((role / "requirements.yml").read_text())
+    tag = requirements["roles"][0]["version"]
+
+    readme = (ROOT / "README.md").read_text()
+    assert f'TAG="{tag}"' in readme
+    assert f"version: {tag}" in readme
+    assert "<RELEASE_TAG>" not in readme
+    assert "| sudo bash" not in readme
+
+    ansible_doc = (ROOT / "docs" / "ansible.md").read_text()
+    assert f"version: {tag}" in ansible_doc
