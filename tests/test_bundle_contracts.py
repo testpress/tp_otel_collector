@@ -79,8 +79,11 @@ def test_base_spanmetrics_pipeline_filters_and_redaction():
         "redaction/sql",
         "transform/sql_check_probe",
         "resource/drop_ephemeral",
+        "groupbyattrs/service",
+        "transform/tempo_service_name",
         "batch",
     ]
+    assert cfg["processors"]["groupbyattrs/service"]["keys"] == ["normalized.service"]
     assert pipelines["traces"]["exporters"] == ["otlp/tempo"]
 
     assert cfg["processors"]["transform/sql_add_probe"]["error_mode"] == "propagate"

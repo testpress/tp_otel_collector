@@ -250,7 +250,7 @@ processors:
             where Index(span.cache["operation_upper"], "VALUES") >= 0
           - replace_pattern(span.attributes["normalized.operation"], "(?s)^(.{256}).+$", "$$1") where Len(span.attributes["normalized.operation"]) > 256
           - >-
-            set(span.name, Concat(["🟢 ", span.attributes["normalized.operation"]], ""))
+            set(span.name, span.attributes["normalized.operation"])
             where span.attributes["normalized.operation"] != "db.query"
       - context: span
         statements:
@@ -322,6 +322,21 @@ processors:
           - delete_key(attributes, "http.method") where attributes["db.system"] != nil
           - set(attributes["normalized.operation"], attributes["db.query.summary"]) where attributes["normalized.operation"] == nil and attributes["db.query.summary"] != nil and attributes["db.system"] != nil
           - set(attributes["normalized.operation"], attributes["db.operation"]) where attributes["normalized.operation"] == nil and attributes["db.operation"] != nil
+
+  groupbyattrs/service:
+    keys:
+      - normalized.service
+
+  transform/tempo_service_name:
+    error_mode: ignore
+    trace_statements:
+      - context: resource
+        statements:
+          - set(resource.attributes["service.name"], resource.attributes["normalized.service"]) where resource.attributes["normalized.service"] != nil and resource.attributes["normalized.service"] != ""
+      # Keep span.normalized.service so existing TraceQL queries still match.
+      - context: span
+        statements:
+          - set(span.attributes["normalized.service"], resource.attributes["normalized.service"]) where span.attributes["normalized.service"] == nil and resource.attributes["normalized.service"] != nil
 
   batch:
     timeout: ${env:OTEL_COLLECTOR_BATCH_TIMEOUT:-500ms}
@@ -396,6 +411,8 @@ service:
         - transform/sql_check_probe
         # Keep the SDK version available until SQL handling finishes.
         - resource/drop_ephemeral
+        - groupbyattrs/service
+        - transform/tempo_service_name
         - batch
       exporters:
         - otlp/tempo
